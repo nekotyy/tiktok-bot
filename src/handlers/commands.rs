@@ -8,6 +8,7 @@ use tracing::{error, info};
 
 use crate::config::Config;
 use crate::db::Database;
+use crate::db::history::DownloadOrigin;
 use crate::services::downloader::{DownloadedMedia, MediaDownloader};
 use crate::services::file_manager::FileManager;
 use crate::services::url_parser::URLParser;
@@ -36,6 +37,9 @@ pub async fn handle_command(
     let base_cmd = clean_cmd.split('@').next().unwrap_or("");
 
     match base_cmd {
+        "/history" => {
+            super::history::show(&bot, &msg, cmd_text, &db, config.history_owner_id).await?;
+        }
         "/start" => {
             db.add_user(user_id, username, first_name, last_name).await;
             bot.send_message(msg.chat.id, format_start_message())
@@ -224,6 +228,7 @@ pub async fn handle_media_url_message(
 
     db.add_user(user_id, username, first_name, last_name).await;
 
+    let origin = DownloadOrigin::message(&msg);
     let platform_label = parsed.platform.display_label();
     info!(
         "Chat {}: user {} requested {} ({})",
@@ -240,7 +245,7 @@ pub async fn handle_media_url_message(
                 .await;
             if send_res.is_ok() {
                 db.log_download(
-                    user_id,
+                    origin.media(cached.title.as_deref(), true),
                     parsed.normalized_url.clone(),
                     true,
                     cached.file_size.map(|s| s as i64),
@@ -262,7 +267,7 @@ pub async fn handle_media_url_message(
                 .await;
             if send_res.is_ok() {
                 db.log_download(
-                    user_id,
+                    origin.media(cached.title.as_deref(), true),
                     parsed.normalized_url.clone(),
                     true,
                     cached.file_size.map(|s| s as i64),
@@ -294,7 +299,7 @@ pub async fn handle_media_url_message(
                 .await;
 
             db.log_download(
-                user_id,
+                origin,
                 parsed.normalized_url.clone(),
                 false,
                 None,
@@ -309,6 +314,8 @@ pub async fn handle_media_url_message(
     let file_size = media.file_size();
     let duration = media.duration();
     let title = media.title().to_string();
+    let origin = origin.media(Some(&title), false);
+    let mut delivered = true;
 
     match media {
         DownloadedMedia::Video { file_path, .. } => {
@@ -339,6 +346,8 @@ pub async fn handle_media_url_message(
                 }
                 Err(e) => {
                     error!("Failed to send video: {e}");
+                    db.log_download(origin, parsed.normalized_url, false, None, None,
+                        Some("Telegram video delivery failed".into())).await;
                     let _ = bot
                         .send_message(msg.chat.id, "❌ Не удалось отправить видео")
                         .reply_parameters(ReplyParameters::new(msg.id))
@@ -356,6 +365,7 @@ pub async fn handle_media_url_message(
                     .send_photo(msg.chat.id, input_file)
                     .reply_parameters(ReplyParameters::new(msg.id))
                     .await;
+                delivered = send_res.is_ok();
                 if let Ok(ref sent_msg) = send_res {
                     if let Some(photo) = sent_msg.photo().and_then(|p| p.last()) {
                         db.save_cached_file(
@@ -375,10 +385,10 @@ pub async fn handle_media_url_message(
                         .iter()
                         .map(|p| InputMedia::Photo(InputMediaPhoto::new(InputFile::file(p))))
                         .collect();
-                    let _ = bot
+                    if bot
                         .send_media_group(msg.chat.id, media_group)
                         .reply_parameters(ReplyParameters::new(msg.id))
-                        .await;
+                        .await.is_err() { delivered = false; break; }
                 }
             }
 
@@ -402,18 +412,24 @@ pub async fn handle_media_url_message(
                     })
                     .collect();
 
-                let _ = bot
+                if bot
                     .send_media_group(msg.chat.id, media_group)
                     .reply_parameters(ReplyParameters::new(msg.id))
-                    .await;
+                    .await.is_err() { delivered = false; break; }
             }
 
             file_manager.delete_files(file_paths).await;
         }
     }
 
+    if !delivered {
+        db.log_download(origin, parsed.normalized_url, false, None, None,
+            Some("Telegram photo or album delivery failed".into())).await;
+        return Ok(());
+    }
+
     db.log_download(
-        user_id,
+        origin,
         parsed.normalized_url.clone(),
         true,
         Some(file_size as i64),

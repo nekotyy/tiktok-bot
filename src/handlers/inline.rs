@@ -11,6 +11,7 @@ use tracing::{info, warn};
 use crate::config::Config;
 use crate::db::models::CachedFile;
 use crate::db::Database;
+use crate::db::history::DownloadOrigin;
 use crate::services::downloader::{DownloadedMedia, MediaDownloader};
 use crate::services::file_manager::FileManager;
 use crate::services::rate_limiter::RateLimiter;
@@ -79,6 +80,7 @@ pub async fn handle_inline_query(
     let first_name = Some(q.from.first_name.clone());
     let last_name = q.from.last_name.clone();
     db.add_user(user_id, username, first_name, last_name).await;
+    let origin = DownloadOrigin::inline(&q);
 
     let platform_label = parsed.platform.display_label();
     info!("Inline query from {user_id}: {platform_label} -> {}", parsed.normalized_url);
@@ -87,7 +89,7 @@ pub async fn handle_inline_query(
     if let Some(cached) = db.get_cached_file(&parsed.normalized_url).await {
         if answer_with_cached(&bot, q.id.clone(), &cached).await {
             db.log_download(
-                user_id,
+                origin.media(cached.title.as_deref(), true),
                 parsed.normalized_url,
                 true,
                 cached.file_size.map(|s| s as i64),
@@ -145,7 +147,7 @@ pub async fn handle_inline_query(
                     .description(desc)
                     .caption(format!("🎬 {title}\n\n🤖 Скачано через @luxsittbot"));
 
-                    let _ = bot
+                    let sent = bot
                         .answer_inline_query(
                             q.id,
                             vec![InlineQueryResult::CachedVideo(cached_video)],
@@ -155,12 +157,12 @@ pub async fn handle_inline_query(
                         .await;
 
                     db.log_download(
-                        user_id,
+                        origin.media(Some(title), false),
                         parsed.normalized_url,
-                        true,
+                        sent.is_ok(),
                         Some(file_size as i64),
                         duration.map(|d| d as i64),
-                        None,
+                        sent.err().map(|_| "Inline reply failed".to_owned()),
                     )
                     .await;
                 }
@@ -195,19 +197,19 @@ pub async fn handle_inline_query(
                         })
                         .collect();
 
-                    let _ = bot
+                    let sent = bot
                         .answer_inline_query(q.id, results)
                         .cache_time(86400)
                         .is_personal(false)
                         .await;
 
                     db.log_download(
-                        user_id,
+                        origin.media(Some(title), false),
                         parsed.normalized_url,
-                        true,
+                        sent.is_ok(),
                         Some(total_size as i64),
                         None,
-                        None,
+                        sent.err().map(|_| "Inline reply failed".to_owned()),
                     )
                     .await;
                 }
@@ -226,7 +228,7 @@ pub async fn handle_inline_query(
                 .await;
 
             db.log_download(
-                user_id,
+                origin,
                 parsed.normalized_url,
                 false,
                 None,
@@ -236,6 +238,10 @@ pub async fn handle_inline_query(
             .await;
         }
         Err(_timeout) => {
+            db.log_download(
+                origin, parsed.normalized_url.clone(), false, None, None,
+                Some("Inline response timed out".to_string()),
+            ).await;
             // Timed out (> 5.5s) - Answer immediately so Telegram doesn't show an infinite dead spinner
             warn!("Inline query for {} exceeded 5.5s timeout. Answering processing card...", parsed.normalized_url);
 

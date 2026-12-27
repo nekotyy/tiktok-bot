@@ -299,6 +299,9 @@ impl MediaDownloader {
         let mut args = vec![
             "--quiet".to_string(),
             "--no-warnings".to_string(),
+            "--no-simulate".to_string(),
+            "--print".to_string(),
+            "after_move:%(title)j".to_string(),
             "--no-color".to_string(),
             "--no-playlist".to_string(),
             "--playlist-items".to_string(),
@@ -349,6 +352,12 @@ impl MediaDownloader {
             return Err(Self::format_ytdlp_error(&stderr));
         }
 
+        let media_title = String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .find_map(|s| serde_json::from_str::<String>(s).ok())
+            .filter(|s| !s.trim().is_empty() && s != "NA")
+            .map(|s| s.chars().take(256).collect::<String>())
+            .unwrap_or_else(|| fallback_title.to_owned());
         let downloaded_file = self
             .find_file_with_prefix(media_id, &VIDEO_EXTENSIONS)
             .await;
@@ -369,7 +378,7 @@ impl MediaDownloader {
                         photo_count: images.len(),
                         file_paths: images,
                         total_size,
-                        title: fallback_title.to_string(),
+                        title: media_title,
                     });
                 }
                 return Err("Файл не был создан после скачивания".to_string());
@@ -402,7 +411,7 @@ impl MediaDownloader {
             file_path: final_path,
             file_size: size,
             duration,
-            title: fallback_title.to_string(),
+            title: media_title,
             thumbnail: None,
         })
     }

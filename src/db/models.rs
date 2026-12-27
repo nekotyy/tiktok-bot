@@ -79,7 +79,9 @@ impl Default for ChatSettings {
         Self {
             chat_id: 0,
             require_pure_link: false,
-            delete_source_messages: true,
+            delete_source_messages: std::env::var("DEFAULT_DELETE_SOURCE_MESSAGES")
+                .map(|s| s.eq_ignore_ascii_case("true") || s == "1")
+                .unwrap_or(true),
             updated_at: None,
         }
     }

@@ -4,6 +4,7 @@ use rusqlite::{params, Connection};
 use tracing::{error, info};
 
 use crate::db::models::{CachedFile, ChatSettings, GlobalStats, TopUser, UserStats};
+use crate::db::history::{DownloadOrigin, HISTORY_SCHEMA};
 
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS users (
@@ -60,7 +61,7 @@ CREATE INDEX IF NOT EXISTS idx_file_cache_url ON file_cache(url);
 
 #[derive(Clone)]
 pub struct Database {
-    conn: Arc<Mutex<Connection>>,
+    pub(super) conn: Arc<Mutex<Connection>>,
 }
 
 impl Database {
@@ -91,6 +92,7 @@ impl Database {
     pub fn init_db(&self) -> anyhow::Result<()> {
         let conn = self.conn.lock().unwrap();
         conn.execute_batch(SCHEMA)?;
+        conn.execute_batch(HISTORY_SCHEMA)?;
         info!("Database schema verified successfully");
         Ok(())
     }
@@ -130,13 +132,15 @@ impl Database {
 
     pub async fn log_download(
         &self,
-        user_id: i64,
+        origin: impl Into<DownloadOrigin>,
         video_url: String,
         success: bool,
         file_size: Option<i64>,
         duration: Option<i64>,
         error_message: Option<String>,
     ) -> bool {
+        let origin = origin.into();
+        let user_id = origin.user_id;
         let conn = Arc::clone(&self.conn);
         tokio::task::spawn_blocking(move || {
             let mut conn = conn.lock().unwrap();
@@ -165,6 +169,11 @@ impl Database {
 
             if let Err(e) = res {
                 error!("Failed to log download for user {user_id}: {e}");
+                return false;
+            }
+
+            if let Err(e) = origin.insert(&tx, tx.last_insert_rowid()) {
+                error!("Failed to save download context: {e}");
                 return false;
             }
 

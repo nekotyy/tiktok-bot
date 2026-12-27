@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 pub struct Config {
     pub bot_token: String,
     pub admin_id: i64,
+    pub history_owner_id: i64,
     pub cache_channel_id: i64,
     pub allowed_chat_ids: HashSet<i64>,
     pub auto_allow_member_chats: bool,
@@ -67,6 +68,7 @@ impl Config {
         Ok(Self {
             bot_token,
             admin_id,
+            history_owner_id: Self::get_i64_env("HISTORY_OWNER_ID", 0),
             cache_channel_id,
             allowed_chat_ids,
             auto_allow_member_chats,
